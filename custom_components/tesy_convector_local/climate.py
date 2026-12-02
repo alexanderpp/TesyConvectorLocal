@@ -1,113 +1,127 @@
-import asyncio
+"""Thermostat for a locally connected TESY convector."""
 
-from homeassistant.components.climate import ClimateEntity
-from homeassistant.components.climate.const import HVACMode
-from homeassistant.const import UnitOfTemperature
-from homeassistant.components.climate import ClimateEntityFeature
-from homeassistant.helpers.event import async_track_time_interval
-from datetime import timedelta
+import math
 
-from .tesy_convector import TesyConvector
+from homeassistant.components.climate import (
+    PRESET_COMFORT,
+    PRESET_ECO,
+    PRESET_NONE,
+    PRESET_SLEEP,
+    ClimateEntity,
+    ClimateEntityFeature,
+    HVACMode,
+)
+from homeassistant.const import ATTR_TEMPERATURE, ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.unit_conversion import TemperatureConverter
 
-import logging
-
-_LOGGER = logging.getLogger(__name__)
-
-
-async def async_setup_entry(hass, config_entry, async_add_entities):
-    """Set up the Tesy Convector climate entity."""
-    ip_address = config_entry.data.get("ip_address")
-    temperature_entity = config_entry.data.get("temperature_entity")  # Get temperature entity if provided
-    convector = TesyConvector(ip_address)
-    async_add_entities([TesyConvectorClimate(convector, temperature_entity)])
+from .const import DOMAIN
+from .tesy_convector import TesyError
 
 
-class TesyConvectorClimate(ClimateEntity):
-    """Representation of a Tesy Convector as a ClimateEntity."""
+PRESET_TO_MODE = {
+    PRESET_NONE: "heating",
+    PRESET_COMFORT: "comfort",
+    PRESET_ECO: "eco",
+    PRESET_SLEEP: "sleep",
+    "program": "program",
+}
+MODE_TO_PRESET = {mode: preset for preset, mode in PRESET_TO_MODE.items()}
 
-    def __init__(self, convector, temperature_entity=None):
-        """Initialize the climate entity."""
-        self._remove_update_listener = None
-        self.convector = convector
-        self.temperature_entity = temperature_entity
-        self._attr_name = "Tesy Convector"
-        self._attr_temperature_unit = UnitOfTemperature.CELSIUS  # Updated to use UnitOfTemperature.CELSIUS
-        # Explicitly declare both TARGET_TEMPERATURE
-        self._attr_supported_features = (
-            ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    async_add_entities([TesyConvectorClimate(entry)])
+
+
+class TesyConvectorClimate(CoordinatorEntity, ClimateEntity):
+    _attr_name = "Tesy Convector"
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
+    _attr_preset_modes = list(PRESET_TO_MODE)
+    _attr_min_temp = 10
+    _attr_max_temp = 30
+    _attr_target_temperature_step = 1
+
+    def __init__(self, entry):
+        super().__init__(entry.runtime_data)
+        self._attr_unique_id = entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            manufacturer="TESY",
+            name=entry.title,
         )
-        self._attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
-        self._attr_min_temp = 10
-        self._attr_max_temp = 30
-        self._attr_target_temperature_step = 1
-        self._hvac_mode = HVACMode.OFF  # Default to off initially
-        self._current_temp = None  # Variable to store current temperature
-        self._target_temp = None  # Variable to store target temperature
+        self._sensor = entry.data.get("temperature_entity")
 
-    async def async_update(self, *args):
-        """Fetch new state data for this entity."""
-        if self.temperature_entity:
-            # Get the temperature from the specified entity
-            temp_state = self.hass.states.get(self.temperature_entity)
-            if temp_state:
-                self._current_temp = float(temp_state.state)
-        else:
-            # Fallback to using the convector's temperature
-            status = await self.convector.get_status()
-            self._current_temp = status['payload']['setTemp']['payload']['temp']
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self._sensor:
+            self.async_on_remove(
+                async_track_state_change_event(self.hass, [self._sensor], self._sensor_changed)
+            )
 
-        """Fetch new state data for this entity."""
-        status = await self.convector.get_status()
-
-        # Log the full response for debugging
-        _LOGGER.debug("Tesy Convector status: %s", status)
-
-        # Check if 'payload' exists before accessing it
-        if 'payload' in status and 'onOff' in status['payload'] and 'status' in status['payload']['onOff']['payload']:
-            self._hvac_mode = HVACMode.HEAT if status['payload']['onOff']['payload']['status'] == 'on' else HVACMode.OFF
-            self._target_temp = status['payload']['setTemp']['payload']['temp']  # Set target temperature
-        else:
-            _LOGGER.error("Unexpected response structure from Tesy Convector: %s", status)
-            # Optionally set default values in case of an unexpected structure
-            self._hvac_mode = HVACMode.OFF
-            self._target_temp = None
+    @callback
+    def _sensor_changed(self, event):
+        self.async_write_ha_state()
 
     @property
     def hvac_mode(self):
-        """Return the current HVAC mode."""
-        return self._hvac_mode
+        return HVACMode.HEAT if self.coordinator.data.on else HVACMode.OFF
 
     @property
-    def current_temperature(self):
-        """Return the current temperature."""
-        return self._current_temp
+    def preset_mode(self):
+        return MODE_TO_PRESET.get(self.coordinator.data.mode)
 
     @property
-    def target_temperature(self):
-        """Return the current target temperature."""
-        return self._target_temp
+    def extra_state_attributes(self):
+        return {"device_mode": self.coordinator.data.mode}
 
-    async def async_added_to_hass(self):
-        """Run when entity is added to Home Assistant."""
-        # Update the state every 20 seconds
-        self._remove_update_listener = async_track_time_interval(
-            self.hass, self.async_update, timedelta(seconds=10)
+    @property
+    def supported_features(self):
+        features = (
+            ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.PRESET_MODE
         )
+        if self.coordinator.data.target is not None:
+            features |= ClimateEntityFeature.TARGET_TEMPERATURE
+        return features
+
+    @property
+    def native_target_temperature(self):
+        return self.coordinator.data.target
+
+    @property
+    def native_current_temperature(self):
+        if not self._sensor or (state := self.hass.states.get(self._sensor)) is None:
+            return None
+        try:
+            unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+            value = TemperatureConverter.convert(float(state.state), unit, UnitOfTemperature.CELSIUS)
+        except (TypeError, ValueError, HomeAssistantError):
+            return None
+        return value if math.isfinite(value) else None
+
+    # Home Assistant used these names before introducing native climate units.
+    if not hasattr(ClimateEntity, "native_temperature_unit"):
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+        target_temperature = native_target_temperature
+        current_temperature = native_current_temperature
+
+    async def _command(self, request):
+        try:
+            await request
+        except TesyError as err:
+            await self.coordinator.async_request_refresh()
+            raise HomeAssistantError(str(err)) from err
+        await self.coordinator.async_request_refresh()
 
     async def async_set_hvac_mode(self, hvac_mode):
-        """Set the HVAC mode (on/off)."""
-        if hvac_mode == HVACMode.HEAT:
-            await self.convector.turn_on()
-        elif hvac_mode == HVACMode.OFF:
-            await self.convector.turn_off()
+        await self._command(self.coordinator.client.set_power(hvac_mode == HVACMode.HEAT))
 
-        # Add a delay after setting the HVAC mode to give the convector time to process
-        await asyncio.sleep(0.1)
+    async def async_set_preset_mode(self, preset_mode):
+        await self._command(self.coordinator.client.set_mode(PRESET_TO_MODE[preset_mode]))
 
     async def async_set_temperature(self, **kwargs):
-        """Set new target temperature."""
-        temp = kwargs.get("temperature")
-        if temp is not None and self._target_temp != temp:
-            await self.convector.set_temperature(temp)
-            self._target_temp = temp  # Update the internal target temperature
-            await asyncio.sleep(0.1)
+        await self._command(self.coordinator.client.set_temperature(kwargs[ATTR_TEMPERATURE]))
