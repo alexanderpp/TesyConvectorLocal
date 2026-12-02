@@ -1,71 +1,58 @@
+"""Configure and test a local TESY convector."""
+
+from ipaddress import IPv4Address
+
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.core import callback
-from homeassistant.helpers.selector import EntitySelector
-from .const import DOMAIN
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 
-# Schema for the user input (IP Address)
-STEP_USER_DATA_SCHEMA = vol.Schema({
+from .const import DOMAIN
+from .tesy_convector import TesyConvector, TesyError
+
+SCHEMA = vol.Schema({
     vol.Required("ip_address"): str,
-    vol.Optional("temperature_entity"): EntitySelector(
-        {"domain": "sensor"}  # Allow the user to select a temperature sensor entity
-    )
+    vol.Optional("temperature_entity"): EntitySelector(EntitySelectorConfig(domain="sensor")),
 })
 
 
 class TesyConvectorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Tesy Convector."""
-
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_LOCAL_POLL
 
     async def async_step_user(self, user_input=None):
-        """Handle the initial step."""
+        return await self._configure("user", user_input)
+
+    async def async_step_reconfigure(self, user_input=None):
+        return await self._configure("reconfigure", user_input)
+
+    async def _configure(self, step, user_input):
+        entry = self._get_reconfigure_entry() if step == "reconfigure" else None
         errors = {}
-
         if user_input is not None:
-            ip_address = user_input["ip_address"]
-
-            # Validate the IP address (You can add actual validation logic here)
-            valid = await self._test_ip_address(ip_address)
-            if valid:
-                # If valid, create the entry in HA
-                return self.async_create_entry(title="Tesy Convector", data=user_input)
+            try:
+                host = str(IPv4Address(user_input["ip_address"].strip()))
+            except ValueError:
+                errors["ip_address"] = "invalid_ip"
             else:
-                errors["base"] = "cannot_connect"
-
+                if any(
+                    existing.data.get("ip_address") == host and existing != entry
+                    for existing in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="already_configured")
+                try:
+                    await TesyConvector(host, async_get_clientsession(self.hass)).get_status()
+                except TesyError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    data = {**user_input, "ip_address": host}
+                    if entry:
+                        return self.async_update_reload_and_abort(entry, data=data, unique_id=host)
+                    await self.async_set_unique_id(host)
+                    self._abort_if_unique_id_configured()
+                    return self.async_create_entry(title="Tesy Convector", data=data)
+        values = user_input if user_input is not None else (entry.data if entry else {})
         return self.async_show_form(
-            step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
-        )
-
-    async def _test_ip_address(self, ip_address):
-        """Test if we can connect to the convector with the given IP address."""
-        # You could try to actually connect to the convector here to validate
-        # For now, let's assume it's valid if it follows the IP format
-        try:
-            import socket
-            socket.inet_aton(ip_address)
-            return True
-        except socket.error:
-            return False
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry):
-        """Get the options flow for this handler."""
-        return TesyConvectorOptionsFlowHandler(config_entry)
-
-
-class TesyConvectorOptionsFlowHandler(config_entries.OptionsFlow):
-    """Handle Tesy Convector options flow."""
-
-    def __init__(self, config_entry):
-        """Initialize options flow."""
-        self.config_entry = config_entry
-
-    async def async_step_init(self, user_input=None):
-        """Manage the options."""
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema({}),
+            step_id=step,
+            data_schema=self.add_suggested_values_to_schema(SCHEMA, values),
+            errors=errors,
         )

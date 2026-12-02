@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "ip_address": "Convector IPv4 address",
+          "temperature_entity": "Room temperature sensor (optional)"
+        }
+      },
+      "reconfigure": {
+        "data": {
+          "ip_address": "Convector IPv4 address",
+          "temperature_entity": "Room temperature sensor (optional)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This convector is already configured.",
+      "reconfigure_successful": "Convector configuration updated."
+    },
+    "error": {
+      "cannot_connect": "Could not read the local TESY status. Check the address, Wi-Fi connection and device compatibility.",
+      "invalid_ip": "Enter a valid IPv4 address."
+    }
+  }
+}

@@ -1,14 +1,16 @@
 {
-  "domain": "tesy_convector_local",
-  "name": "Tesy Convector Integration",
-  "version": "1.0.0",
-  "documentation": "https://github.com/alexanderpp/TesyConvectorLocal",
-  "dependencies": [],
-  "requirements": ["requests"],
-  "codeowners": ["@alexanderpp"],
+  "codeowners": [
+    "@alexanderpp"
+  ],
   "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/alexanderpp/TesyConvectorLocal",
+  "domain": "tesy_convector_local",
+  "icon": "custom_components/tesy_convector_local/icon.png",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "icon": "custom_components/tesy_convector_local/icon.png",
-  "logo": "custom_components/tesy_convector_local/icon.png"
+  "logo": "custom_components/tesy_convector_local/icon.png",
+  "name": "Tesy Convector Integration",
+  "requirements": [],
+  "version": "1.1.0"
 }
